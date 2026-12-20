@@ -1,0 +1,27 @@
+// Isolated from the mod's build and classpath. Run with JDK 25 on afbaa218.
+gradle.projectsEvaluated {
+    def p = gradle.rootProject
+    def src = gradle.startParameter.initScripts.find { it.name == 'recipe.gradle' }.parentFile
+    def local = p.findProperty('recipeModule')
+    def module = local ? p.files(local) : p.configurations.detachedConfiguration(
+        p.dependencies.create('net.fabricmc.fabric-api:fabric-recipe-api-v1:10.0.26+d014d2f6ed') {
+            transitive = false
+        }
+    )
+    def cp = p.sourceSets.main.compileClasspath + module
+    def classes = p.layout.buildDirectory.dir('recipeProbe/classes')
+    def compile = p.tasks.register('compileRecipeProbe', JavaCompile) {
+        source new File(src, 'RecipeWire.java')
+        classpath = cp
+        destinationDirectory = classes
+        options.compilerArgs += ['-proc:none']
+    }
+    p.tasks.register('checkRecipeWire', JavaExec) {
+        dependsOn compile
+        classpath = p.files(classes, cp)
+        mainClass = 'RecipeWire'
+        jvmArgs '-Djava.awt.headless=true'
+        maxHeapSize = '1g'
+        workingDir = p.layout.buildDirectory.get().asFile
+    }
+}
