@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "probe.mapping.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["SlowMapping", "OrderBackwards", "Begin", "End"],
+  "injectors": { "defaultRequire": 1 }
+}

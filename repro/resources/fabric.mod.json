@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "mapping_probe",
+  "version": "1.0.0",
+  "environment": "client",
+  "mixins": ["mapping-probe.mixins.json"],
+  "depends": { "viafabricplus": "*", "minecraft": "26.4.1" }
+}

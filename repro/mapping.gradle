@@ -1,0 +1,89 @@
+// ./gradlew -I repro/mapping.gradle checkToolMappings
+import java.nio.file.Files
+import java.time.Duration
+
+gradle.projectsEvaluated {
+    def p = gradle.rootProject
+    if (p.configurations.findByName("minecraftNamedCompile") == null) return
+    def src = gradle.startParameter.initScripts.find { it.name == 'mapping.gradle' }.parentFile
+    def cp = p.sourceSets.main.compileClasspath
+    def root = p.layout.buildDirectory.dir('mappingProbe').get().asFile
+    def classes = new File(root, 'classes')
+    def compile = p.tasks.register('compileMappingProbe', JavaCompile) {
+        source new File(src, 'java')
+        classpath = cp
+        destinationDirectory.set(classes)
+        options.compilerArgs.add('-proc:none')
+    }
+    def probe = p.tasks.register('mappingProbeJar', Jar) {
+        dependsOn compile
+        from classes
+        from new File(src, 'resources')
+        archiveFileName.set('mapping-probe.jar')
+        destinationDirectory.set(root)
+    }
+    def mod = p.tasks.named('jar')
+    def loader = cp.filter { it.name.startsWith('fabric-loader-') }
+    def launch = p.configurations.minecraftNamedCompile + p.configurations.minecraftLibraries +
+        p.configurations.loaderLibraries + loader
+    def previous
+    [0, 750].each { delay ->
+        def prior = previous
+        previous = p.tasks.register("mappingBootstrap$delay", JavaExec) { t ->
+            dependsOn probe, mod
+            if (prior) dependsOn prior
+            classpath = launch
+            mainClass.set('net.fabricmc.loader.impl.launch.knot.KnotClient')
+            maxHeapSize = '1500m'
+            jvmArgs '-XX:ActiveProcessorCount=3', '-Djava.awt.headless=true',
+                    '-DmappingProbe.enabled=true', "-DmappingProbe.delay=$delay",
+                    '-Dhttp.proxyHost=127.0.0.1', '-Dhttps.proxyHost=127.0.0.1',
+                    '-Dhttp.proxyPort=9', '-Dhttps.proxyPort=9', '--enable-native-access=ALL-UNNAMED'
+            if (System.getProperty('os.name').startsWith('Mac')) {
+                jvmArgs '-XstartOnFirstThread', '-Dapple.awt.UIElement=true'
+            }
+            ignoreExitValue = true
+            timeout.set(Duration.ofSeconds(70))
+            def game
+            def output = new ByteArrayOutputStream()
+            standardOutput = output
+            errorOutput = output
+            doFirst {
+                game = Files.createTempDirectory(root.toPath(), 'game-')
+                def mods = Files.createDirectory(game.resolve('mods'))
+                for (artifact in [mod, probe]) {
+                    def f = artifact.get().archiveFile.get().asFile
+                    Files.copy(f.toPath(), mods.resolve(f.name))
+                }
+                workingDir game.toFile()
+                args '--version', '26.4.1', '--username', 'MappingProbe', '--accessToken', '0',
+                     '--gameDir', game.toString(), '--disableMultiplayer'
+            }
+            doLast {
+                def log = new File(root, "startup-" + delay + ".log")
+                log.bytes = output.toByteArray()
+                def s = output.toString('UTF-8')
+                def code = t.executionResult.get().exitValue
+                def ready = code == 0 && s.contains('[VIA-TEST] translation ready, stone = 1')
+                def failed = code == 23 && ['NullPointerException', 'MappingData1_20_5.blockId',
+                    'blockJsonArrayToIds', 'ViaManagerImpl.onServerLoaded'].every { s.contains(it) }
+                def ordered = s.contains('[VIA-TEST] onServerLoaded') &&
+                    s.contains('[VIA-TEST] waiting') == (delay != 0)
+                if (ready && delay != 0) {
+                    def release = s.indexOf('[VIA-TEST] loading block mappings')
+                    ordered = ordered && release > s.indexOf('[VIA-TEST] onServerLoaded') &&
+                        release < s.indexOf('[VIA-TEST] translation ready')
+                }
+                def expected = delay != 0 && p.hasProperty('expectMappingRace')
+                if (!ordered || s.contains('Ids have not been initialized yet') ||
+                        !(expected ? failed : ready)) {
+                    throw new GradleException("Unexpected bootstrap (exit $code). See $log")
+                }
+                // Keep the text logs, discard the successful probe's temporary instance.
+                game.toFile().deleteDir()
+                println "Delay $delay ms, " + (failed ? 'reproduced blockId failure' : 'stone = 1')
+            }
+        }
+    }
+    p.tasks.register('checkToolMappings') { dependsOn previous }
+}
